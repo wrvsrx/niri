@@ -826,6 +826,7 @@ impl State {
         // If we're headless and nothing (hardware or config) has produced an output, create a
         // fallback default output so clients have something to render on. This runs after the
         // config-declared virtual outputs above, so a user-declared output suppresses the default.
+        #[cfg(not(test))]
         if let Backend::Headless(headless) = &mut state.backend {
             headless.ensure_default_output(&mut state.niri);
         }

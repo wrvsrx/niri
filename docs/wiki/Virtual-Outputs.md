@@ -134,21 +134,11 @@ session and restore it afterwards.
 
 ## Input and seats (headless mode)
 
-In headless mode, niri can still use libinput to read local input devices (if it has permission to
-open `/dev/input/event*`). This is independent of virtual outputs.
-
-libinput enumerates devices by udev seat. By default niri uses `seat0`, but you can override it:
-
-```bash
-XDG_SEAT=seat0 NIRI_BACKEND=headless niri --session
-```
-
-The Wayland `wl_seat` name exposed by niri matches this seat string (`XDG_SEAT` / `seat0`).
-If niri can’t access any input devices (permissions, container, etc.), it will still start; you’ll
-just have no _local_ input.
-
-This section is mostly about _local_ kernel input devices. If you’re using a remote client that
-injects input over Wayland (like wayvnc), niri doesn’t need access to `/dev/input` for that.
+The headless backend provides a Wayland seat named `headless`. It does not open
+local input devices or enumerate a udev seat. Run wayvnc on the headless
+compositor's Wayland socket to use its virtual keyboard and pointer protocols;
+no uinput proxy or input-device permissions are required. The TTY backend
+continues to use libinput for physical input devices.
 
 ## Using with wayvnc
 

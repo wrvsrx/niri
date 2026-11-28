@@ -132,7 +132,6 @@ impl Headless {
                 }
             }
         }
-
     }
 
     /// Create a fallback default output if nothing else has created one.
@@ -143,7 +142,7 @@ impl Headless {
     /// `HEADLESS-1`. In tests, the harness explicitly creates predictable `headless-N` outputs, so
     /// we skip the default here to avoid name collisions and snapshot churn.
     pub fn ensure_default_output(&mut self, niri: &mut Niri) {
-        if self.outputs.is_empty() && !cfg!(test) {
+        if self.outputs.is_empty() {
             let _ = self.create_virtual_output(niri, 1920, 1080, 60, None);
         }
     }

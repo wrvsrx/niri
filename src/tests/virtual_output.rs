@@ -180,3 +180,22 @@ fn touch_input_targets_virtual_output_when_focused() {
     let touch_output = f.niri().output_for_touch().unwrap().clone();
     assert_eq!(touch_output, virt);
 }
+
+#[test]
+fn configured_virtual_output_suppresses_headless_fallback() {
+    let config =
+        niri_config::Config::parse_mem(r#"output "headless" { create-virtual; }"#).unwrap();
+    let mut f = Fixture::with_config(config);
+    let state = f.niri_state();
+    state
+        .backend
+        .headless()
+        .ensure_default_output(&mut state.niri);
+    let names: Vec<_> = state
+        .niri
+        .global_space
+        .outputs()
+        .map(|o| o.name())
+        .collect();
+    assert_eq!(names, ["headless"]);
+}
