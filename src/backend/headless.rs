@@ -1,11 +1,8 @@
 //! Note: This backend has limited DMA-BUF support intended for screencopy.
 
 use std::collections::HashMap;
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::io;
 
 use anyhow::Context as _;
 use niri_config::OutputName;
@@ -17,14 +14,10 @@ use smithay::backend::allocator::Buffer;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::libinput::LibinputInputBackend;
 use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{ImportDma, ImportEgl};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::reexports::calloop::LoopHandle;
-use smithay::reexports::input;
-use smithay::reexports::input::Libinput;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 #[cfg(feature = "xdp-gnome-screencast")]
 use smithay::utils::DeviceFd;
@@ -37,6 +30,7 @@ use crate::niri::{Niri, State};
 use crate::render_helpers::{resources, shaders};
 use crate::utils::{get_monotonic_time, logical_output};
 
+#[derive(Default)]
 pub struct Headless {
     renderer: Option<GlesRenderer>,
     dmabuf_global: Option<DmabufGlobal>,
@@ -51,11 +45,6 @@ pub struct Headless {
     #[cfg(feature = "xdp-gnome-screencast")]
     gbm: Option<GbmDevice<DeviceFd>>,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
-    /// Seat name used for both libinput udev enumeration (`udev_assign_seat`) and the compositor
-    /// `wl_seat` name.
-    ///
-    /// This defaults to `seat0` and can be overridden with `XDG_SEAT`.
-    udev_seat: String,
     /// Counter for auto-naming headless outputs (HEADLESS-1, HEADLESS-2, etc.)
     output_counter: u32,
     /// Track outputs by name for removal, storing (Output, OutputId)
@@ -63,23 +52,6 @@ pub struct Headless {
 }
 
 impl Headless {
-    pub fn new(event_loop: LoopHandle<'static, State>) -> Self {
-        let udev_seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".to_owned());
-        init_headless_libinput(event_loop, &udev_seat);
-
-        Self {
-            renderer: None,
-            dmabuf_global: None,
-            render_node: None,
-            #[cfg(feature = "xdp-gnome-screencast")]
-            gbm: None,
-            ipc_outputs: Default::default(),
-            udev_seat,
-            output_counter: 0,
-            outputs: HashMap::new(),
-        }
-    }
-
     #[cfg(feature = "xdp-gnome-screencast")]
     pub fn gbm_device(&self) -> Option<GbmDevice<DeviceFd>> {
         self.gbm.clone()
@@ -388,7 +360,7 @@ impl Headless {
     }
 
     pub fn seat_name(&self) -> String {
-        self.udev_seat.clone()
+        "headless".to_owned()
     }
 
     pub fn with_primary_renderer<T>(
@@ -472,24 +444,6 @@ impl Headless {
     }
 }
 
-impl Default for Headless {
-    fn default() -> Self {
-        // This is only used by tests / callers that don't care about input.
-        // Headless libinput requires an event loop handle, so default disables it.
-        Self {
-            renderer: None,
-            dmabuf_global: None,
-            render_node: None,
-            #[cfg(feature = "xdp-gnome-screencast")]
-            gbm: None,
-            ipc_outputs: Default::default(),
-            udev_seat: "seat0".to_string(),
-            output_counter: 0,
-            outputs: HashMap::new(),
-        }
-    }
-}
-
 #[cfg(feature = "xdp-gnome-screencast")]
 fn try_init_headless_gbm_device(render_node: DrmNode) -> anyhow::Result<GbmDevice<DeviceFd>> {
     use std::fs::OpenOptions;
@@ -511,60 +465,4 @@ fn try_init_headless_gbm_device(render_node: DrmNode) -> anyhow::Result<GbmDevic
     let device_fd = DeviceFd::from(owned_fd);
     let gbm = GbmDevice::new(device_fd).context("error creating GBM device")?;
     Ok(gbm)
-}
-
-#[derive(Clone, Default)]
-struct HeadlessLibinputInterface;
-
-impl input::LibinputInterface for HeadlessLibinputInterface {
-    fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<OwnedFd, i32> {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-
-        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| libc::EINVAL)?;
-        // Keep libinput's requested access mode (read-only vs read-write), but add a few
-        // safety/behavior flags (mirrors libseat's noop backend).
-        let flags = flags | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
-        if fd < 0 {
-            let errno = io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO);
-
-            if errno == libc::ENOENT || errno == libc::ENODEV {
-                trace!("headless: libinput open_restricted failed for {path:?}: errno={errno}");
-            } else {
-                debug!("headless: libinput open_restricted failed for {path:?}: errno={errno}");
-            }
-            return Err(errno);
-        }
-
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-    }
-
-    fn close_restricted(&mut self, fd: OwnedFd) {
-        drop(fd);
-    }
-}
-
-fn init_headless_libinput(event_loop: LoopHandle<'static, State>, seat: &str) {
-    let mut libinput = Libinput::new_with_udev(HeadlessLibinputInterface);
-
-    unsafe { super::libinput_plugins::init_libinput_plugin_system(&libinput) };
-
-    if libinput.udev_assign_seat(seat).is_err() {
-        debug!("headless: failed to assign libinput seat {seat:?}; input will be unavailable");
-        return;
-    }
-
-    let input_backend = LibinputInputBackend::new(libinput);
-    if event_loop
-        .insert_source(input_backend, |mut event, _, state| {
-            state.process_libinput_event(&mut event);
-            state.process_input_event(event);
-        })
-        .is_err()
-    {
-        debug!("headless: failed to insert libinput backend; input will be unavailable");
-    }
 }
